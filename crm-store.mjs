@@ -50,6 +50,21 @@ const messageText = message => {
   if (m.liveLocationMessage) return '📍 Localização ao vivo';
   if (m.pollCreationMessage || m.pollCreationMessageV2 || m.pollCreationMessageV3) return '📊 Enquete';
   if (m.reactionMessage) return '↪️ Reação';
+  // KERO 28/11 (CEO): tipos que viravam "[Mensagem]" e escondiam conteudo real (botao, template, lista, ligacao...)
+  if (m.buttonsResponseMessage) return '🔘 ' + (m.buttonsResponseMessage.selectedDisplayText || m.buttonsResponseMessage.selectedButtonId || 'Botão');
+  if (m.listResponseMessage) return '🔘 ' + [m.listResponseMessage.title, m.listResponseMessage.description].filter(Boolean).join(' - ');
+  if (m.templateButtonReplyMessage) return '🔘 ' + (m.templateButtonReplyMessage.selectedDisplayText || 'Botão');
+  if (m.interactiveResponseMessage) { let t = m.interactiveResponseMessage.body?.text || ''; try { const p = JSON.parse(m.interactiveResponseMessage.nativeFlowResponseMessage?.paramsJson || '{}'); t = t || p.id || p.title || ''; } catch { /* sem json */ } return '🔘 ' + (t || 'Resposta interativa'); }
+  if (m.templateMessage) { const h = m.templateMessage.hydratedTemplate || m.templateMessage.hydratedFourRowTemplate || m.templateMessage.fourRowTemplate || {}; const t = [h.hydratedTitleText, h.hydratedContentText, h.hydratedFooterText].filter(Boolean).join(' | '); if (t) return t; }
+  if (m.buttonsMessage) { const t = [m.buttonsMessage.contentText, m.buttonsMessage.footerText].filter(Boolean).join(' | '); if (t) return t; }
+  if (m.interactiveMessage) { const t = [m.interactiveMessage.header?.title, m.interactiveMessage.body?.text, m.interactiveMessage.footer?.text].filter(Boolean).join(' | '); if (t) return t; }
+  if (m.listMessage) { const t = [m.listMessage.title, m.listMessage.description].filter(Boolean).join(' | '); if (t) return t; }
+  if (m.pollUpdateMessage) return '📊 Voto em enquete';
+  if (m.call) return '📞 Ligação';
+  if (m.ptvMessage) return '🎥 Vídeo (recado)';
+  if (m.orderMessage) return '🛒 Pedido';
+  if (m.groupInviteMessage) return '👥 Convite de grupo';
+  if (m.eventMessage) return '📅 Evento';
   return '[Mensagem]';
 };
 

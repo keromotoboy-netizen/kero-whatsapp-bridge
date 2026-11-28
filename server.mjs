@@ -28,6 +28,7 @@ import { createCrmArchivedCleanup } from './archived-cleanup-service.mjs';
 import { readSavedState } from './archive-state-reader.mjs';
 
 const LID_VISTOS = new Set();
+const RESEND_VISTOS = new Set(); // KERO 28/11: pede ao celular o reenvio de mensagem que nao abriu (CIPHERTEXT)
 const LID_PEND = new Set(); let lidTimer = null; // KERO 28/11: lid novo resolvido na hora (antes so ao reconectar)
 const REENVIO_LOG = new Set(); // KERO 28/11: loga cada mensagem apagada so 1 vez
 const app = express();
@@ -350,6 +351,7 @@ async function startSession(mode, phone = null) {
       for (const m of messages || []) {
         try {
           const k = m.key || {};
+          if (!k.fromMe && Number(m.messageStubType) === 2 && typeof sock?.requestPlaceholderResend === 'function' && k.id && !RESEND_VISTOS.has(k.id)) { RESEND_VISTOS.add(k.id); if (RESEND_VISTOS.size > 2000) RESEND_VISTOS.delete(RESEND_VISTOS.values().next().value); setTimeout(() => sock.requestPlaceholderResend(k).catch(() => {}), 1500 + Math.floor(Math.random() * 3000)); }
           for (const [id, alt] of [[k.remoteJid, k.remoteJidAlt], [k.participant, k.participantAlt]]) {
             if (String(id || '').endsWith('@lid') && String(alt || '').endsWith('@s.whatsapp.net')) { CRM.upsertLidMapping({ lid: id, pn: alt }); LID_VISTOS.add(id); }
             else if (String(id || '').endsWith('@lid') && !CRM.state?.lidMap?.[id]) {
