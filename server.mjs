@@ -320,7 +320,12 @@ async function startSession(mode, phone = null) {
     phoneInUse = phone;
 
     const { state, saveCreds } = await useMultiFileAuthState(authDir);
-    const { version } = await fetchLatestBaileysVersion();
+    // 01/12: o WhatsApp passou a recusar a versao antiga (erro 405). WA_VERSION=2,3000,NNNN fixa a versao; sem ela, usa a mais nova conhecida.
+    let version;
+    const waVer = String(process.env.WA_VERSION || '').split(',').map(n => parseInt(n, 10));
+    if (waVer.length === 3 && waVer.every(Number.isFinite)) version = waVer;
+    else version = (await fetchLatestBaileysVersion()).version;
+    console.log('[wa] versao do cliente', version.join('.'));
     let pairingRequested = false;
 
     sock = makeWASocket({
