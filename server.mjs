@@ -24,6 +24,7 @@ import { createAiEngine } from './ai-engine.mjs';
 import { selectAuthDirectory } from './auth-directory.mjs';
 import { maintenanceMutationAllowed, scheduledMaintenanceAllowed } from './maintenance-permissions.mjs';
 import { mountArchivedGroupCleanup } from './archived-group-cleanup.mjs';
+import { deveRodarAgora, planejarLimpeza, resumir, precisaAlertar } from './archived-nightly.mjs';
 import { createCrmArchivedCleanup } from './archived-cleanup-service.mjs';
 import { readSavedState } from './archive-state-reader.mjs';
 
@@ -1016,7 +1017,8 @@ const PROFESSIONAL_GROUP_PATTERNS = [
   /brasil\s*express/i,/conex[aã]o\s*motoboy/i,/equipe\s*r1/i,/parceria\s*motofretistas/i,
   /uni[aã]o\s*dos\s*motoboys/i
 ];
-const maintenanceFile = DATA_DIR + '/../kero-maintenance-state.json';
+// 01/12/2026: dentro do volume (/data/auth); antes ficava fora dele e se perdia a cada deploy.
+const maintenanceFile = DATA_DIR + '/kero-maintenance-state.json';
 let maintenanceState = { lastDate: null, lastRun: null, lastResult: null };
 try { if (fs.existsSync(maintenanceFile)) maintenanceState = { ...maintenanceState, ...JSON.parse(fs.readFileSync(maintenanceFile,'utf8')) }; } catch {}
 const saveMaintenance = () => { try { fs.writeFileSync(maintenanceFile, JSON.stringify(maintenanceState, null, 2)); } catch {} };
@@ -1074,23 +1076,32 @@ async function removeTemporaryLabels(dryRun=false){
 const isArchivedGroup = g => !!g?.id?.endsWith('@g.us') && CRM.state.chats?.[g.id]?.archived === true;
 // 23/10/2026: limpa pelo horario de corte (como o archived-group-cleanup), sem depender das mensagens salvas
 // nesta ponte: a reserva nao guarda o historico antigo e o formato antigo {clear:{messages}} nao existe no Baileys 7.
+// Plano da limpeza (somente leitura): quem seria limpo e quem fica de fora (e por que).
+function planoArquivados(){
+  const idEtiquetaClientes=labelsByName().get(CLIENT_GROUP_LABEL_NAME.toLowerCase());
+  return planejarLimpeza({
+    grupos:Object.values(CRM.state.groups||{}), chats:CRM.state.chats||{}, env:process.env,
+    msgsDe:jid=>CRM.getMessages(jid,{limit:500}).messages||[],
+    osRecentes:jid=>CRM.osArquivadas().some(o=>o.jid===jid && Date.now()/1000-Number(o.timestamp)<2*3600),
+    motivoProtecao:(g,jid)=> isClientGroup(g) ? 'grupo_de_cliente'
+      : (idEtiquetaClientes && (CRM.state.chatLabels?.[jid]||[]).map(String).includes(String(idEtiquetaClientes))) ? 'etiqueta_grupos_com_clientes' : null
+  });
+}
 async function clearArchivedGroups(dryRun=false){
   const results=[];
   const cutoff=Math.floor(Date.now()/1000)-1;
-  for(const g of Object.values(CRM.state.groups||{})){
-    if(!isArchivedGroup(g)) continue;
-    // CEO 27/10/2026: so grupos de motoboys/motoristas/interior. Nunca o Time de Atendimento da Kero, apoio ou ADMs.
-    if(/atendimento|apoio|\badms?\b|reuni[aã]o|ensinament/i.test(String(g.subject||CRM.state.chats?.[g.id]?.name||''))){ results.push({id:g.id,name:g.subject,cleared:0,skipped:'excluido'}); continue; }
-    const msgs=(CRM.getMessages(g.id,{limit:500}).messages||[]).filter(m=>!m.deleted);
-    // Victoria disparando servico nesse grupo (mensagem nossa nas ultimas 2 h) -> nao limpa hoje
-    if(CRM.osArquivadas().some(o=>o.jid===g.id && Date.now()/1000-Number(o.timestamp)<2*3600) || msgs.some(m=>m.fromMe && Date.now()/1000-Number(m.timestamp)<2*3600)){ results.push({id:g.id,name:g.subject,cleared:0,skipped:'disparo_recente'}); continue; }
-    if(!dryRun){
-      try{
-        await sock.chatModify({ clear:true, lastMessages:{ lastMessageTimestamp:cutoff, lastSystemMessageTimestamp:cutoff } }, g.id);
-      }catch(error){ results.push({id:g.id,name:g.subject,cleared:0,error:String(error?.message||error).slice(0,120)}); continue; }
-      await sleep(1000);
-    }
-    results.push({id:g.id,name:g.subject,cleared:msgs.length});
+  const { elegiveis, pulados } = planoArquivados();
+  for(const x of pulados) results.push({id:x.id,name:x.name,cleared:0,skipped:x.motivo});
+  const pausa=Math.max(500,Number(process.env.CRM_ARCHIVED_CLEAR_SPACING_MS||1000));
+  for(const g of elegiveis){
+    // Simulacao: so lista. "cleared" = mensagens guardadas na ponte (so informativo; a limpeza vale para a conversa inteira no aparelho).
+    if(dryRun){ results.push({id:g.id,name:g.name,cleared:g.mensagensNaPonte,ack:false,ultimaAtividade:g.ultimaAtividade,simulacao:true}); continue; }
+    if(!sock || status!=='open'){ results.push({id:g.id,name:g.name,cleared:0,error:'whatsapp_desconectou'}); break; }
+    try{
+      await sock.chatModify({ clear:true, lastMessages:{ lastMessageTimestamp:cutoff, lastSystemMessageTimestamp:cutoff } }, g.id);
+      results.push({id:g.id,name:g.name,cleared:g.mensagensNaPonte,ack:true});
+    }catch(error){ results.push({id:g.id,name:g.name,cleared:0,error:String(error?.message||error).slice(0,120)}); }
+    await sleep(pausa+Math.floor(Math.random()*400)); // pausa entre grupos (anti-bloqueio)
   }
   return results;
 }
@@ -1122,6 +1133,7 @@ async function runKeroMaintenance({dryRun=false}={}){
   const tempLabels=await removeTemporaryLabels(dryRun);
   const groups=await clearArchivedGroups(dryRun);
   const result={dryRun,at:new Date().toISOString(),clientLabel,tempLabelsRemoved:tempLabels.length,archivedGroups:groups,totalMessages:groups.reduce((n,x)=>n+x.cleared,0)};
+  result.resumoArquivados=resumir(groups);
   if(!dryRun){maintenanceState.lastRun=result.at;maintenanceState.lastResult=result;saveMaintenance();}
   return result;
 }
@@ -1131,17 +1143,44 @@ app.post('/crm/maintenance/run', secure, async (req,res)=>{
   try { res.json({ok:true,result:await runKeroMaintenance({dryRun:!!req.body?.dryRun})}); }
   catch(error){ res.status(500).json({error:'maintenance_failed',message:error?.message||String(error)}); }
 });
+// Agendador: roda uma vez por noite no horario CRM_ARCHIVED_CLEAR_AT (HH:MM, Sao Paulo; padrao 00:00).
+// 01/12/2026: marca o dia ANTES de rodar (antes, a rodada longa era iniciada duas vezes dentro da mesma janela).
+let manutencaoRodando=false;
 setInterval(async ()=>{
   try{
     const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date()).filter(x=>x.type!=='literal').map(x=>[x.type,x.value]));
     const date=parts.year+'-'+parts.month+'-'+parts.day;
-    if(process.env.CRM_ALLOW_DESTRUCTIVE_MAINTENANCE === '1' && process.env.CRM_NIGHTLY_MAINTENANCE === '1' && parts.hour==='00' && Number(parts.minute)<10 && maintenanceState.lastDate!==date && status==='open'){
-      const result=await runKeroMaintenance({dryRun:false});
-      maintenanceState.lastDate=date;maintenanceState.lastResult=result;saveMaintenance();
-      console.log('[maintenance] midnight completed', {date,temp:result.tempLabelsRemoved,groups:result.archivedGroups.length,messages:result.totalMessages});
+    if(deveRodarAgora({env:process.env,parts,state:maintenanceState,status,rodando:manutencaoRodando})){
+      manutencaoRodando=true; maintenanceState.lastDate=date; saveMaintenance();
+      try{
+        const result=await runKeroMaintenance({dryRun:false});
+        maintenanceState.lastResult=result; saveMaintenance();
+        registrarLimpeza(result);
+        console.log('[maintenance] nightly completed', {date,temp:result.tempLabelsRemoved,...result.resumoArquivados});
+        if(precisaAlertar(result.resumoArquivados)) await alertarLimpeza('limpeza dos grupos arquivados com falhas: '+JSON.stringify(result.resumoArquivados));
+      }finally{ manutencaoRodando=false; }
     }
-  }catch(error){console.error('[maintenance] midnight failed',error?.message||error);}
+  }catch(error){console.error('[maintenance] nightly failed',error?.message||error); await alertarLimpeza('limpeza noturna falhou: '+String(error?.message||error).slice(0,150)).catch(()=>{});}
 },60000);
+
+// Registro permanente do que a limpeza fez (1 linha por rodada) e alerta opcional (CRM_ALERT_NTFY_URL = URL do topico ntfy).
+function registrarLimpeza(result){
+  try{ fs.appendFileSync(DATA_DIR+'/limpeza-arquivados.jsonl', JSON.stringify({em:result.at,resumo:result.resumoArquivados,grupos:result.archivedGroups.map(x=>({id:x.id,name:x.name,ack:!!x.ack,skipped:x.skipped||null,error:x.error||null}))})+'\n'); }catch{}
+}
+async function alertarLimpeza(texto){
+  console.error('[maintenance] ALERTA',texto);
+  const url=process.env.CRM_ALERT_NTFY_URL; if(!url) return;
+  try{ await fetch(url,{method:'POST',body:'Kero ponte: '+texto,headers:{Title:'Limpeza grupos arquivados'}}); }catch{}
+}
+// Simulacao (somente leitura): lista o que a limpeza faria agora. Nao exige as chaves de manutencao e nao muda nada.
+app.get('/crm/archived-groups/simulate', secure, (_req,res)=>{
+  const { elegiveis, pulados } = planoArquivados();
+  res.json({ok:true,dryRun:true,at:new Date().toISOString(),horario:process.env.CRM_ARCHIVED_CLEAR_AT||'00:00',chaves:{permitir:process.env.CRM_ALLOW_DESTRUCTIVE_MAINTENANCE==='1',noturna:process.env.CRM_NIGHTLY_MAINTENANCE==='1'},elegiveis,pulados});
+});
+app.get('/crm/archived-groups/clear/log', secure, (_req,res)=>{
+  try{ const l=fs.readFileSync(DATA_DIR+'/limpeza-arquivados.jsonl','utf8').trim().split('\n').slice(-14).map(x=>JSON.parse(x)); res.json({ok:true,rodadas:l.map(x=>({em:x.em,resumo:x.resumo}))}); }
+  catch{ res.json({ok:true,rodadas:[]}); }
+});
 
 // KERO 17/10/2026: fila brain.whatsapp_outbox — avisos enviados pelo servidor, sem navegador aberto.
 // Opt-in: WA_OUTBOX_ENABLED=1 + SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY + WA_OUTBOX_ALLOWED_JIDS (lista separada por vírgula).
