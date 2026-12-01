@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { WAMessageStubType } from 'baileys';
 
+const MEDIA_RECENTE_MS = Math.max(0, Number(process.env.CRM_MEDIA_RECENT_H || 72)) * 3600e3; // KERO-PONTE-MIDIA-20261201
 const configuredMessageCap = Number(process.env.CRM_MAX_MESSAGES_PER_CHAT || 0);
 const MAX_MESSAGES_PER_CHAT =
   Number.isFinite(configuredMessageCap) && configuredMessageCap > 0
@@ -407,7 +408,8 @@ export function createCrmStore(dataDir, { mirror = null, mirrorHistoryDays = 7, 
     if (raw.pushName && !raw.key?.fromMe && !chat.pushName) chat.pushName = raw.pushName; // CEO 31/10: mensagem NOSSA nao da nome a conversa (9 conversas estavam com o nome da Kero)
     if (countUnread && idx < 0 && !item.fromMe) chat.unreadCount = Number(chat.unreadCount || 0) + 1;
     // mídia completa de mensagem nova ao vivo vai ao R2 (chave determinística em media.r2Key)
-    if (onMedia && countUnread && item.media && !chat.archived) {
+    // KERO-PONTE-MIDIA-20261201: arquiva tambem a midia RECENTE que chegou fora do 'notify' (offline/'append'/aparelho), nao so a ao vivo. Historico antigo (replay) segue fora.
+    if (onMedia && item.media && !chat.archived && (countUnread || ts * 1000 >= Date.now() - MEDIA_RECENTE_MS)) {
       const key = onMedia(raw, canonicalJid(jid), item.media);
       if (key) item.media.r2Key = key;
     }
