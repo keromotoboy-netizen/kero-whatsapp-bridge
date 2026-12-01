@@ -1,5 +1,23 @@
 node_modules/
 data/
-bridge-secret.txt
 .env
+.env.*
+!.env.example
+bridge-secret.txt
 npm-debug.log*
+# sessao do WhatsApp e segredos: nunca no Git
+auth/
+auth_info*/
+auth*.json
+creds*.json
+*.pem
+*.key
+*.p12
+*secret*
+*token*
+!.env.example
+# copias e sobras
+*.bak*
+*.tar.gz
+*.zip
+*.log

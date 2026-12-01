@@ -8,5 +8,5 @@ Mudancas de 28/11 sobre o codigo anterior (server.mjs):
 - mapa chat oculto (@lid) -> numero a partir de remoteJidAlt/participantAlt; resolucao sob demanda e a cada 20 min;
 - rota `GET /crm/inbox?since=<epoch>&limit=` com as respostas novas de todos os chats (com `pn` resolvido).
 
-Deploy: `railway up --service whatsapp-bridge --detach` a partir de uma pasta com estes arquivos. Rollback: deploy anterior 83592fa6. Volume /data/auth guarda a sessao do WhatsApp: nunca apagar.
+Deploy: `railway up --service whatsapp-bridge --detach` a partir de uma pasta com estes arquivos. Rollback: deploy anterior 8b146735 (ver README.md). Volume /data/auth guarda a sessao do WhatsApp: nunca apagar.
 Healthcheck: `GET /health` (aberta).
