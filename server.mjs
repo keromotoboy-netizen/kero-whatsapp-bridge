@@ -146,6 +146,24 @@ app.post('/crm/app-state/fix-keys', secure, async (req, res) => {
   try { res.json(await consertarChaves(req.body?.keyIds || [])); } catch (e) { res.status(500).json({ error: 'FIX_KEYS_FAILED', message: String(e?.message || e).slice(0, 160) }); }
 });
 app.get('/crm/app-state/fix-keys', secure, (_req, res) => res.json(chavesUlt || {}));
+// KERO-REFAZER-SESSAO-20261205 (CEO autorizou): a conversa cifrada com o celular principal ficou desencontrada ("Bad MAC") e as chaves do app-state nunca chegam.
+// Apaga SO a sessao com o aparelho principal (numero e LID, device 0), abre uma nova (assertSessions force) e pede as chaves de novo. Nao mexe em login, auth nem dados.
+app.post('/crm/app-state/reset-session', secure, async (req, res) => {
+  try {
+    if (req.body?.confirm !== 'REFAZER_SESSAO_PRINCIPAL') return res.status(400).json({ error: 'confirm_required' });
+    if (!sock || status !== 'open') return res.status(412).json({ error: 'whatsapp_not_connected' });
+    const me = sock.authState?.creds?.me || {};
+    const base = id => id ? String(id).replace(/:\d+@/, '@') : '';
+    const alvos = [...new Set([base(me.id), base(me.lid)].filter(Boolean))];
+    if (!alvos.length) return res.status(500).json({ error: 'sem_identidade' });
+    await sock.signalRepository.deleteSession(alvos);
+    let novas = null, erroSessao = '';
+    try { novas = await sock.assertSessions(alvos, true); } catch (e) { erroSessao = String(e?.message || e).slice(0, 120); }
+    const r = await consertarChaves();
+    console.log('[app-state] sessao principal refeita', JSON.stringify({ alvos: alvos.length, novas, erroSessao, errosDepois: r?.errosDepois }).slice(0, 400));
+    res.json({ ok: true, alvos: alvos.length, novas, erroSessao, conserto: r });
+  } catch (e) { res.status(500).json({ error: 'RESET_SESSION_FAILED', message: String(e?.message || e).slice(0, 160) }); }
+});
 // sozinho: 3 min depois de ligar e depois a cada hora, enquanto faltar chave
 setTimeout(() => consertarChaves().catch(() => null), 180e3);
 setInterval(() => { if (!chavesUlt || Object.keys(chavesUlt.errosDepois || {}).length) consertarChaves().catch(() => null); }, 3600e3);
